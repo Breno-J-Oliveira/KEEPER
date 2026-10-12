@@ -480,6 +480,11 @@ _HATCH = ("gol", "onix", "polo", "hb20", "ka", "uno", "fox", "up", "mobi", "argo
 _car_cache: dict = {}
 
 
+def _mix(hex_a: str, hex_b: str, t: float) -> str:
+    a, b = [tuple(int(h.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4)) for h in (hex_a, hex_b)]
+    return "#%02x%02x%02x" % tuple(round(x + (y - x) * t) for x, y in zip(a, b))
+
+
 def car_image(modelo: str | None, cor: str | None, width: int = 150) -> ft.Image:
     """Ilustração do carro: tipo (sedan/hatch/SUV) pelo modelo e cor pelo campo 'cor'."""
     import base64, io
@@ -495,7 +500,15 @@ def car_image(modelo: str | None, cor: str | None, width: int = 150) -> ft.Image
         sh = {"sedan": ([(20,100),(28,78),(90,70),(120,40),(200,40),(235,70),(280,78),(290,100)], [(100,70),(125,46),(165,46),(165,70)], [(172,70),(172,46),(198,46),(225,70)]),
               "hatch": ([(25,100),(30,75),(85,68),(110,38),(205,36),(255,60),(280,80),(285,100)], [(95,68),(115,44),(160,44),(160,68)], [(168,68),(168,44),(203,44),(240,68)]),
               "suv": ([(18,104),(24,70),(70,62),(100,30),(215,30),(255,58),(284,70),(290,104)], [(84,62),(105,36),(155,36),(155,62)], [(163,62),(163,36),(211,36),(245,62)])}[tipo]
+        d.ellipse(P([(26, 118), (284, 140)]), fill=(0, 0, 0, 46))                      # sombra no chão
         d.polygon(P(sh[0]), fill=hexa, outline="#2b2f28", width=S * 2)
+        claro = _mix(hexa, "#FFFFFF", 0.32); escuro = _mix(hexa, "#000000", 0.28)
+        d.line(P([(30, 87), (281, 87)]), fill=claro, width=S * 2)                       # linha de cintura (brilho)
+        for x in (100, 168, 226):
+            d.line(P([(x, 70), (x, 96)]), fill=escuro, width=S)                         # frestas das portas
+        for x in (146, 205):
+            d.rounded_rectangle(P([(x, 76), (x + 15, 80)]), radius=S, fill=escuro)      # maçanetas
+        d.polygon(P([(20, 76), (31, 74), (32, 86), (20, 88)]), fill="#C0392B")          # lanterna traseira
         for w in sh[1:]: d.polygon(P(w), fill="#26332a")
         d.rectangle(P([(20, 96), (290, 106)]), fill="#1b1f1a")
         d.polygon(P([(262, 76), (282, 80), (284, 88), (262, 86)]), fill="#f3ecc6")
@@ -553,3 +566,60 @@ def viewfinder(icon, size=132, color=None):
         corner(top=0, left=0), corner(top=0, right=0), corner(bottom=0, left=0), corner(bottom=0, right=0),
         ft.Container(left=0, top=0, right=0, bottom=0, alignment=ft.alignment.center, content=fa(icon, 40, OLIVE_DARK)),
     ]))
+
+
+
+# ---------------- Seletor de cor do carro (bolinhas + prévia ao vivo) ----------------
+COR_OPCOES = [("Branco", "#F1EFE8"), ("Prata", "#B9BCBC"), ("Cinza", "#7C807E"), ("Preto", "#1D1F1C"),
+              ("Azul", "#2F5D8A"), ("Vermelho", "#B3342C"), ("Verde", "#4F6B3A"), ("Amarelo", "#D6B73A")]
+
+
+class CorSelector(ft.Column):
+    """Escolha da cor do veículo: bolinhas coloridas e uma prévia do carro que muda na hora.
+    Funciona como um campo: `.value` devolve o nome da cor (ex.: 'Prata'), igual ao TextField antigo."""
+
+    def __init__(self, modelo=None, value=None):
+        super().__init__(spacing=10, horizontal_alignment=ft.CrossAxisAlignment.CENTER)
+        nomes = {n.lower(): n for n, _ in COR_OPCOES}
+        self._valor = nomes.get((value or "").strip().lower(), "Branco")
+        self._modelo = modelo
+        if modelo is not None and getattr(modelo, "on_change", None) is None:   # a prévia acompanha o campo Modelo
+            modelo.on_change = lambda e: (self._render(), self.update())
+        self._preview = ft.Container(alignment=ft.alignment.center, height=100)
+        self._chips = ft.Row(wrap=True, spacing=10, run_spacing=10, alignment=ft.MainAxisAlignment.CENTER)
+        self._nome = ft.Text("", size=13, weight=ft.FontWeight.W_700, color=INK)
+        self.controls = [ft.Text("Cor do veículo", size=11, weight=ft.FontWeight.W_700, color=MUTED), self._preview, self._chips, self._nome]
+        self._render()
+
+    @property
+    def value(self) -> str:
+        return self._valor
+
+    @value.setter
+    def value(self, v) -> None:
+        nomes = {n.lower(): n for n, _ in COR_OPCOES}
+        self._valor = nomes.get((v or "").strip().lower(), self._valor)
+        self._render()
+
+    def _escolher(self, nome: str) -> None:
+        self._valor = nome
+        self._render()
+        try:
+            self.update()
+        except Exception:
+            pass
+
+    def _render(self) -> None:
+        modelo = getattr(self._modelo, "value", "") if self._modelo is not None else ""
+        self._preview.content = car_image(modelo, self._valor, 190)
+        self._nome.value = self._valor
+        chips = []
+        for nome, hexa in COR_OPCOES:
+            sel = nome == self._valor
+            claro = nome in ("Branco", "Prata", "Amarelo")
+            chips.append(ft.Container(
+                width=36, height=36, border_radius=18, bgcolor=hexa, alignment=ft.alignment.center, tooltip=nome, ink=True,
+                border=ft.border.all(3 if sel else 1, PRIMARY if sel else LINE), animate=ft.Animation(160, ft.AnimationCurve.EASE_OUT),
+                scale=1.12 if sel else 1.0, on_click=lambda e, n=nome: self._escolher(n),
+                content=fa(ft.Icons.CHECK, 14, "#1F2A14" if claro else WHITE) if sel else None))
+        self._chips.controls = chips

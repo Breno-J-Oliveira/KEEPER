@@ -24,4 +24,5 @@ if __name__ == "__main__":
         q = qrcode.QRCode(border=1); q.add_data(url); q.print_ascii(invert=True)
     except Exception:
         pass
-    ft.app(target=employee.main, assets_dir=str(__import__("pathlib").Path(__file__).resolve().parent / "assets"), view=None, host="0.0.0.0", port=PORT)
+    (__import__("pathlib").Path(__file__).resolve().parent / "data" / "faces" / "uploads").mkdir(parents=True, exist_ok=True)
+    ft.app(target=employee.main, upload_dir=str(__import__("pathlib").Path(__file__).resolve().parent / "data" / "faces" / "uploads"), assets_dir=str(__import__("pathlib").Path(__file__).resolve().parent / "assets"), view=None, host="0.0.0.0", port=PORT)

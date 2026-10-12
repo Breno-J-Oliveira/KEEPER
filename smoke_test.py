@@ -84,6 +84,54 @@ except ValueError as ex:
 print("[13] Auditoria disponível:", len(db.auditoria(20)))
 print("[14] Modelos presentes:", [str(p) for p in [Path(sec.MODELS / n) for n in sec.MODEL_URLS] if p.exists()])
 print("[15] OCR disponível:", sec.ocr_disponivel())
+
+# --- [17] Pedestre: acesso sem veículo (placa dispensada; QR + rosto + confirmação continuam valendo) ---
+_uid = int(u["id_usuario"])
+_sid = db.criar_solicitacao(_uid, None, "PEDESTRE", sec.gerar_token(_uid), 0.9, "ENTRADA", "PORTARIA SMOKE")
+assert db.solicitacao_por_id(_sid)["id_veiculo"] is None
+assert db.responder_solicitacao(_sid, True) and db.finalizar_solicitacao(_sid, _uid, None, "ENTRADA", "PORTARIA SMOKE")
+assert db.esta_dentro(_uid) and db.historico(_uid)[0]["placa"] == "PEDESTRE"
+_sid = db.criar_solicitacao(_uid, None, "PEDESTRE", sec.gerar_token(_uid), 0.9, "SAIDA", "PORTARIA SMOKE")
+assert db.responder_solicitacao(_sid, True) and db.finalizar_solicitacao(_sid, _uid, None, "SAIDA", "PORTARIA SMOKE") and not db.esta_dentro(_uid)
+print("[17] Pedestre (entrada e saída sem veículo): OK")
+
+# --- [18] OCR por texto livre: lê tudo e confere com as placas CADASTRADAS ---
+_P = ["ABC1D23", "XYZ9K88"]
+assert sec.achar_placa_cadastrada(["VISITA ABC1D23 PORTARIA"], _P) == "ABC1D23"      # placa no meio de outras palavras
+assert sec.achar_placa_cadastrada(["A8C1D23"], _P) == "ABC1D23"                      # confusão típica do OCR (B/8)
+assert sec.achar_placa_cadastrada(["ABC1D24"], _P) is None                           # 1 caractere errado NÃO é aceito por padrão
+assert sec.achar_placa_cadastrada(["QWE4R56"], _P) is None                           # placa desconhecida
+assert sec.achar_placa_cadastrada(["ABC1D23 XYZ9K88"], _P) is None                   # duas placas no texto: ambíguo
+print("[18] OCR de texto livre (casamento com placas cadastradas): OK")
+
+# --- [19] Migração: banco ANTIGO (veículo obrigatório) passa a aceitar pedestre sem perder dados ---
+import os, sqlite3, tempfile
+_antigo = os.path.join(tempfile.mkdtemp(), "antigo.db")
+_c = sqlite3.connect(_antigo)
+_c.executescript("""
+CREATE TABLE Registros_Acesso (id_registro INTEGER PRIMARY KEY AUTOINCREMENT, id_usuario INTEGER NOT NULL, id_veiculo INTEGER NOT NULL, status_presenca VARCHAR(10));
+CREATE TABLE Solicitacoes_Gate (id_solicitacao INTEGER PRIMARY KEY AUTOINCREMENT, id_usuario INTEGER NOT NULL, id_veiculo INTEGER NOT NULL, placa_detectada VARCHAR(8) NOT NULL);
+CREATE TABLE Notificacoes (id_notificacao INTEGER PRIMARY KEY AUTOINCREMENT, id_solicitacao INTEGER,
+    FOREIGN KEY (id_solicitacao) REFERENCES Solicitacoes_Gate(id_solicitacao) ON DELETE CASCADE);
+INSERT INTO Registros_Acesso(id_usuario, id_veiculo, status_presenca) VALUES (1, 1, 'DENTRO');
+INSERT INTO Solicitacoes_Gate(id_usuario, id_veiculo, placa_detectada) VALUES (1, 1, 'ABC1D23');
+INSERT INTO Notificacoes(id_solicitacao) VALUES (1);
+""")
+_c.commit(); _c.close()
+_db_original, db.DB = db.DB, _antigo
+try:
+    db._migrar_veiculo_opcional()
+    db._migrar_veiculo_opcional()          # idempotente: rodar de novo não muda nada
+finally:
+    db.DB = _db_original
+_c = sqlite3.connect(_antigo)
+for _tabela in ("Registros_Acesso", "Solicitacoes_Gate"):
+    assert [r[3] for r in _c.execute(f"PRAGMA table_info({_tabela})") if r[1] == "id_veiculo"][0] == 0    # notnull = 0
+    assert _c.execute(f"SELECT COUNT(*) FROM {_tabela}").fetchone()[0] == 1                                # dado preservado
+assert _c.execute("SELECT COUNT(*) FROM Notificacoes").fetchone()[0] == 1                                  # cascata não apagou nada
+_c.execute("INSERT INTO Registros_Acesso(id_usuario, id_veiculo, status_presenca) VALUES (2, NULL, 'DENTRO')")  # agora aceita pedestre
+_c.close()
+print("[19] Migração de banco antigo (id_veiculo opcional, sem perda de dados): OK")
 _limpar_usuario_teste()
 print("[16] Limpeza do usuário de teste: OK")
 print("Tudo certo. Para testar câmera/face: scripts\\RUN_DEMO.cmd")

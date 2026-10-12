@@ -230,7 +230,7 @@ def main(page: ft.Page):
 
     def new_vehicle(prefill_uid=None):
         users=[u for u in db.listar_usuarios("",False) if u["status_conta"]=="ATIVO"]
-        dono=ft.Dropdown(label="Funcionário",options=[ft.dropdown.Option(str(u["id_usuario"]),u["nome_completo"]) for u in users],value=str(prefill_uid) if prefill_uid else None);placa=text_field("Placa",hint="ABC1D23 ou ABC-1234");modelo=text_field("Modelo");cor=text_field("Cor");err=ft.Text("",size=10,color=RED)
+        dono=ft.Dropdown(label="Funcionário",options=[ft.dropdown.Option(str(u["id_usuario"]),u["nome_completo"]) for u in users],value=str(prefill_uid) if prefill_uid else None);placa=text_field("Placa",hint="ABC1D23 ou ABC-1234");modelo=text_field("Modelo");cor=CorSelector(modelo);err=ft.Text("",size=10,color=RED)
         def save(e):
             p=(placa.value or '').strip().upper().replace('-','')
             if not dono.value or not sec.validar_placa(p):err.value="Selecione o funcionário e informe uma placa válida.";page.update();return
@@ -241,7 +241,7 @@ def main(page: ft.Page):
         page.open(d)
 
     def edit_vehicle(v):
-        users=[u for u in db.listar_usuarios('',False) if u['status_conta']=='ATIVO'];dono=ft.Dropdown(label='Funcionário',options=[ft.dropdown.Option(str(u['id_usuario']),u['nome_completo']) for u in users],value=str(v['id_usuario']));placa=text_field('Placa',value=v['placa']);modelo=text_field('Modelo',value=v.get('modelo') or '');cor=text_field('Cor',value=v.get('cor') or '');err=ft.Text('',size=10,color=RED)
+        users=[u for u in db.listar_usuarios('',False) if u['status_conta']=='ATIVO'];dono=ft.Dropdown(label='Funcionário',options=[ft.dropdown.Option(str(u['id_usuario']),u['nome_completo']) for u in users],value=str(v['id_usuario']));placa=text_field('Placa',value=v['placa']);modelo=text_field('Modelo',value=v.get('modelo') or '');cor=CorSelector(modelo,v.get('cor'));err=ft.Text('',size=10,color=RED)
         def save(e):
             p=(placa.value or '').strip().upper().replace('-','')
             if not dono.value or not sec.validar_placa(p):err.value='Dados inválidos.';page.update();return

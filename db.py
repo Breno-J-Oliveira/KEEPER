@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 import csv
 import io
 import sqlite3
@@ -65,7 +67,7 @@ CREATE TABLE IF NOT EXISTS Veiculos (
 CREATE TABLE IF NOT EXISTS Registros_Acesso (
   id_registro INTEGER PRIMARY KEY AUTOINCREMENT,
   id_usuario INTEGER NOT NULL,
-  id_veiculo INTEGER NOT NULL,
+  id_veiculo INTEGER,
   data_hora_entrada DATETIME NOT NULL DEFAULT (datetime('now','localtime')),
   data_hora_saida DATETIME NULL,
   status_presenca VARCHAR(10) NOT NULL CHECK(status_presenca IN ('DENTRO','FORA')),
@@ -79,7 +81,7 @@ CREATE TABLE IF NOT EXISTS Registros_Acesso (
 CREATE TABLE IF NOT EXISTS Solicitacoes_Gate (
   id_solicitacao INTEGER PRIMARY KEY AUTOINCREMENT,
   id_usuario INTEGER NOT NULL,
-  id_veiculo INTEGER NOT NULL,
+  id_veiculo INTEGER,
   placa_detectada VARCHAR(8) NOT NULL,
   token_qr TEXT NOT NULL,
   score_facial REAL,
@@ -183,7 +185,7 @@ def _migrate(c: sqlite3.Connection) -> None:
         CREATE TABLE Solicitacoes_Gate (
           id_solicitacao INTEGER PRIMARY KEY AUTOINCREMENT,
           id_usuario INTEGER NOT NULL,
-          id_veiculo INTEGER NOT NULL,
+          id_veiculo INTEGER,
           placa_detectada VARCHAR(8) NOT NULL,
           token_qr TEXT NOT NULL,
           score_facial REAL,
@@ -204,7 +206,34 @@ def _migrate(c: sqlite3.Connection) -> None:
         c.execute("DROP TABLE Solicitacoes_Gate_old")
 
 
+def _migrar_veiculo_opcional() -> None:
+    """Bancos criados antes do modo pedestre exigiam veículo em todo acesso. Reconstrói as 2 tabelas
+    com id_veiculo opcional, preservando os dados. Roda antes do esquema; não faz nada em banco novo."""
+    raw = sqlite3.connect(DB, timeout=15)
+    raw.isolation_level = None
+    try:
+        raw.execute("PRAGMA foreign_keys=OFF")
+        for tabela in ("Registros_Acesso", "Solicitacoes_Gate"):
+            row = raw.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (tabela,)).fetchone()
+            if not row or not re.search(r"id_veiculo\s+INTEGER\s+NOT\s+NULL", row[0] or ""):
+                continue
+            novo = re.sub(r"id_veiculo\s+INTEGER\s+NOT\s+NULL", "id_veiculo INTEGER", row[0])
+            novo = re.sub(rf'CREATE TABLE\s+(IF NOT EXISTS\s+)?"?{tabela}"?', f"CREATE TABLE {tabela}_novo", novo, count=1)
+            raw.execute("BEGIN")
+            try:
+                raw.execute(novo)
+                raw.execute(f"INSERT INTO {tabela}_novo SELECT * FROM {tabela}")
+                raw.execute(f"DROP TABLE {tabela}")
+                raw.execute(f"ALTER TABLE {tabela}_novo RENAME TO {tabela}")
+                raw.execute("COMMIT")
+            except Exception:
+                raw.execute("ROLLBACK"); raise
+    finally:
+        raw.close()
+
+
 def init() -> None:
+    _migrar_veiculo_opcional()
     with conn() as c:
         c.executescript(SCHEMA)
         _migrate(c)
@@ -358,6 +387,12 @@ def usuario_por_id(uid: int) -> dict[str, Any] | None:
         return dict(r) if r else None
 
 
+def placas_ativas() -> list[str]:
+    """Placas de veículos ativos de contas ativas: o OCR procura SOMENTE entre elas."""
+    with conn() as c:
+        return [r[0] for r in c.execute("SELECT v.placa FROM Veiculos v JOIN Usuarios u ON u.id_usuario=v.id_usuario WHERE v.ativo=1 AND u.status_conta='ATIVO'")]
+
+
 def criar_veiculo(uid: int, placa: str, modelo: str, cor: str) -> int:
     placa_norm = placa.strip().upper()
     with conn() as c:
@@ -437,11 +472,11 @@ def qr_usuario(uid: int) -> dict[str, Any] | None:
     return usuario_por_id(uid)
 
 
-def registrar_entrada(uid: int, vid: int, metodo: str = "TRIPLA_VALIDACAO", portaria: str = "PORTARIA 01", observacao: str = "") -> bool:
+def registrar_entrada(uid: int, vid: int | None, metodo: str = "TRIPLA_VALIDACAO", portaria: str = "PORTARIA 01", observacao: str = "") -> bool:
     with conn() as c:
         if not c.execute("SELECT 1 FROM Usuarios WHERE id_usuario=? AND status_conta='ATIVO'", (uid,)).fetchone():
             return False
-        if not c.execute("SELECT 1 FROM Veiculos WHERE id_veiculo=? AND id_usuario=? AND ativo=1", (vid, uid)).fetchone():
+        if vid is not None and not c.execute("SELECT 1 FROM Veiculos WHERE id_veiculo=? AND id_usuario=? AND ativo=1", (vid, uid)).fetchone():
             return False
         if c.execute("SELECT 1 FROM Registros_Acesso WHERE id_usuario=? AND status_presenca='DENTRO'", (uid,)).fetchone():
             return False
@@ -471,25 +506,25 @@ def esta_dentro(uid: int) -> bool:
 
 def veiculo_dentro(uid: int) -> dict[str, Any] | None:
     with conn() as c:
-        r = c.execute("SELECT r.*,v.placa,v.modelo,v.cor FROM Registros_Acesso r JOIN Veiculos v ON v.id_veiculo=r.id_veiculo WHERE r.id_usuario=? AND r.status_presenca='DENTRO' ORDER BY r.id_registro DESC LIMIT 1", (uid,)).fetchone()
+        r = c.execute("SELECT r.*,COALESCE(v.placa,'PEDESTRE') AS placa,v.modelo,v.cor FROM Registros_Acesso r LEFT JOIN Veiculos v ON v.id_veiculo=r.id_veiculo WHERE r.id_usuario=? AND r.status_presenca='DENTRO' ORDER BY r.id_registro DESC LIMIT 1", (uid,)).fetchone()
         return dict(r) if r else None
 
 
 def presentes() -> list[dict[str, Any]]:
     with conn() as c:
         return [dict(r) for r in c.execute("""
-            SELECT r.*,u.nome_completo,u.username,v.placa,v.modelo,v.cor
+            SELECT r.*,u.nome_completo,u.username,COALESCE(v.placa,'PEDESTRE') AS placa,v.modelo,v.cor
             FROM Registros_Acesso r
             JOIN Usuarios u ON u.id_usuario=r.id_usuario
-            JOIN Veiculos v ON v.id_veiculo=r.id_veiculo
+            LEFT JOIN Veiculos v ON v.id_veiculo=r.id_veiculo
             WHERE r.status_presenca='DENTRO' ORDER BY r.data_hora_entrada
         """)]
 
 
 def historico(uid: int | None = None, limite: int = 200, busca: str = "", somente_status: str | None = None) -> list[dict[str, Any]]:
-    sql = """SELECT r.*,u.nome_completo,u.username,v.placa,v.modelo,v.cor
+    sql = """SELECT r.*,u.nome_completo,u.username,COALESCE(v.placa,'PEDESTRE') AS placa,v.modelo,v.cor
              FROM Registros_Acesso r JOIN Usuarios u ON u.id_usuario=r.id_usuario
-             JOIN Veiculos v ON v.id_veiculo=r.id_veiculo"""
+             LEFT JOIN Veiculos v ON v.id_veiculo=r.id_veiculo"""
     clauses: list[str] = []
     params: list[Any] = []
     if uid is not None:
@@ -524,7 +559,7 @@ def dashboard_resumo() -> dict[str, int]:
         }
 
 
-def criar_solicitacao(uid: int, vid: int, placa: str, token: str, score: float, sentido: str = "ENTRADA", portaria: str = "PORTARIA 01") -> int:
+def criar_solicitacao(uid: int, vid: int | None, placa: str, token: str, score: float, sentido: str = "ENTRADA", portaria: str = "PORTARIA 01") -> int:
     with conn() as c:
         if sentido == "ENTRADA" and c.execute("SELECT 1 FROM Registros_Acesso WHERE id_usuario=? AND status_presenca='DENTRO'", (uid,)).fetchone():
             raise ValueError("Funcionário já está dentro da empresa.")
@@ -536,24 +571,25 @@ def criar_solicitacao(uid: int, vid: int, placa: str, token: str, score: float, 
           (id_usuario,id_veiculo,placa_detectada,token_qr,score_facial,sentido,portaria)
           VALUES(?,?,?,?,?,?,?)""", (uid, vid, placa, token, score, sentido, portaria))
         sid = int(cur.lastrowid)
-        msg = f"{portaria} validou {placa}. Confirme sua entrada." if sentido == "ENTRADA" else f"{portaria} validou {placa}. Confirme sua saída."
+        alvo = "um acesso de pedestre" if vid is None else placa
+        msg = f"{portaria} validou {alvo}. Confirme sua entrada." if sentido == "ENTRADA" else f"{portaria} validou {alvo}. Confirme sua saída."
         c.execute("INSERT INTO Notificacoes(id_usuario,id_solicitacao,titulo,mensagem) VALUES(?,?,?,?)", (uid, sid, "Acesso detectado", msg))
         return sid
 
 
 def solicitacao_por_id(sid: int) -> dict[str, Any] | None:
     with conn() as c:
-        r = c.execute("""SELECT s.*,u.nome_completo,u.username,u.email,u.foto_facial_path,v.placa,v.modelo,v.cor
+        r = c.execute("""SELECT s.*,u.nome_completo,u.username,u.email,u.foto_facial_path,COALESCE(v.placa,'PEDESTRE') AS placa,v.modelo,v.cor
                      FROM Solicitacoes_Gate s JOIN Usuarios u ON u.id_usuario=s.id_usuario
-                     JOIN Veiculos v ON v.id_veiculo=s.id_veiculo WHERE s.id_solicitacao=?""", (sid,)).fetchone()
+                     LEFT JOIN Veiculos v ON v.id_veiculo=s.id_veiculo WHERE s.id_solicitacao=?""", (sid,)).fetchone()
         return dict(r) if r else None
 
 
 def solicitacoes_pendentes_usuario(uid: int) -> list[dict[str, Any]]:
     expirar_solicitacoes()
     with conn() as c:
-        return [dict(r) for r in c.execute("""SELECT s.*,v.placa,v.modelo,v.cor FROM Solicitacoes_Gate s
-            JOIN Veiculos v ON v.id_veiculo=s.id_veiculo
+        return [dict(r) for r in c.execute("""SELECT s.*,COALESCE(v.placa,'PEDESTRE') AS placa,v.modelo,v.cor FROM Solicitacoes_Gate s
+            LEFT JOIN Veiculos v ON v.id_veiculo=s.id_veiculo
             WHERE s.id_usuario=? AND s.status='AGUARDANDO' ORDER BY s.id_solicitacao DESC""", (uid,))]
 
 
@@ -573,7 +609,7 @@ def cancelar_solicitacao(sid: int) -> bool:
         return cur.rowcount > 0
 
 
-def finalizar_solicitacao(sid: int, uid: int, vid: int, sentido: str, portaria: str) -> bool:
+def finalizar_solicitacao(sid: int, uid: int, vid: int | None, sentido: str, portaria: str) -> bool:
     """Finaliza a solicitação e grava o acesso na mesma transação SQLite.
 
     A versão anterior fazia dois commits separados (registro e depois atualização
@@ -588,13 +624,13 @@ def finalizar_solicitacao(sid: int, uid: int, vid: int, sentido: str, portaria: 
         ).fetchone()
         if not req:
             return False
-        if int(req["id_usuario"]) != int(uid) or int(req["id_veiculo"]) != int(vid):
+        if int(req["id_usuario"]) != int(uid) or (req["id_veiculo"] or 0) != (vid or 0):
             return False
 
         user_ok = c.execute(
             "SELECT 1 FROM Usuarios WHERE id_usuario=? AND status_conta='ATIVO'", (uid,)
         ).fetchone()
-        vehicle_ok = c.execute(
+        vehicle_ok = True if vid is None else c.execute(
             "SELECT 1 FROM Veiculos WHERE id_veiculo=? AND id_usuario=? AND ativo=1", (vid, uid)
         ).fetchone()
         if not user_ok or not vehicle_ok:
@@ -643,14 +679,14 @@ def pendentes_maquina() -> list[dict[str, Any]]:
     expirar_solicitacoes()
     with conn() as c:
         return [dict(r) for r in c.execute("""SELECT s.*,u.nome_completo,v.modelo FROM Solicitacoes_Gate s
-            JOIN Usuarios u ON u.id_usuario=s.id_usuario JOIN Veiculos v ON v.id_veiculo=s.id_veiculo
+            JOIN Usuarios u ON u.id_usuario=s.id_usuario LEFT JOIN Veiculos v ON v.id_veiculo=s.id_veiculo
             WHERE s.status='AGUARDANDO' ORDER BY s.id_solicitacao DESC""")]
 
 
 def listar_solicitacoes(limite: int = 200, busca: str = "", status: str | None = None) -> list[dict[str, Any]]:
     expirar_solicitacoes()
-    sql = """SELECT s.*,u.nome_completo,u.username,v.placa,v.modelo FROM Solicitacoes_Gate s
-             JOIN Usuarios u ON u.id_usuario=s.id_usuario JOIN Veiculos v ON v.id_veiculo=s.id_veiculo"""
+    sql = """SELECT s.*,u.nome_completo,u.username,COALESCE(v.placa,'PEDESTRE') AS placa,v.modelo FROM Solicitacoes_Gate s
+             JOIN Usuarios u ON u.id_usuario=s.id_usuario LEFT JOIN Veiculos v ON v.id_veiculo=s.id_veiculo"""
     clauses: list[str] = []
     params: list[Any] = []
     if busca.strip():

@@ -99,16 +99,43 @@ def main(page: ft.Page):
         email = text_field("E-mail", icon=ft.Icons.EMAIL_OUTLINED)
         senha = text_field("Senha", password=True, icon=ft.Icons.LOCK_OUTLINE)
         confirmar = text_field("Confirmar senha", password=True, icon=ft.Icons.LOCK_OUTLINE)
-        placa = text_field("Placa do veículo (opcional)", hint="ABC1D23 ou ABC-1234", icon=ft.Icons.DIRECTIONS_CAR_OUTLINED)
+        placa = text_field("Placa do veículo", hint="ABC1D23 ou ABC-1234", icon=ft.Icons.DIRECTIONS_CAR_OUTLINED)
         modelo = text_field("Modelo (ex.: Honda Civic)", icon=ft.Icons.TIME_TO_LEAVE_OUTLINED)
-        cor = text_field("Cor (ex.: Prata)", icon=ft.Icons.PALETTE_OUTLINED)
+        cor = CorSelector(modelo)
         face_status = ft.Text("Foto facial: não cadastrada", size=11, color=MUTED, text_align=ft.TextAlign.CENTER)
         error = ft.Text("", size=10, color=RED, text_align=ft.TextAlign.CENTER)
         face = {"path": None}
 
+        def aceitar_foto(got):
+            """Mesmas regras de qualidade para a foto tirada no PC e para a enviada pelo celular."""
+            q_ok, q_msg = sec.qualidade_foto(got) if got else (False, "")
+            if got and q_ok:
+                face["path"] = got
+                face_status.value = "Rosto aprovado (nítido, de frente, bem iluminado)."; face_status.color = GREEN
+            else:
+                face["path"] = None
+                face_status.value = f"Foto recusada: {q_msg or 'não foi possível ler a imagem.'} Tente novamente."; face_status.color = RED
+            page.update()
+
+        def pick_face():
+            if "picker" not in state:
+                def on_pick(ev):
+                    if not ev.files: return
+                    f = ev.files[0]
+                    face_status.value = "Enviando foto…"; face_status.color = MUTED; page.update()
+                    state["picker"].upload([ft.FilePickerUploadFile(f.name, upload_url=page.get_upload_url(f.name, 120))])
+                def on_upload(ev):
+                    if getattr(ev, "error", None):
+                        face_status.value = "Falha no envio da foto. Tente novamente."; face_status.color = RED; page.update(); return
+                    if ev.progress == 1.0:
+                        aceitar_foto(str(BASE / "data" / "faces" / "uploads" / ev.file_name))
+                state["picker"] = ft.FilePicker(on_result=on_pick, on_upload=on_upload)
+                page.overlay.append(state["picker"]); page.update()
+            state["picker"].pick_files(allow_multiple=False, file_type=ft.FilePickerFileType.IMAGE, dialog_title="Foto do seu rosto")
+
         async def capture(e):
             if page.web:
-                face_status.value = "No celular, cadastre o rosto depois pelo computador/portaria (Conta → Rosto)"; face_status.color = RED; page.update(); return
+                pick_face(); return   # celular: usa a câmera/galeria do próprio aparelho (upload)
             capture_button.disabled = True
             face_status.value = "Câmera aberta. ENTER/ESPAÇO salva a foto."
             face_status.color = MUTED
@@ -146,7 +173,9 @@ def main(page: ft.Page):
             if not sec.RE_SENHA.fullmatch(pw): errors.append("Senha fraca: use 8+ caracteres com maiúscula, minúscula e número.")
             if pw != (confirmar.value or ""): errors.append("As senhas não conferem. Digite novamente.")
             pl = sec.normalizar_placa(placa.value or "")
-            if pl and not sec.validar_placa(pl): errors.append("Placa inválida: use ABC1D23 ou ABC-1234.")
+            if not pl: errors.append("Informe a placa do veículo: ela é obrigatória no cadastro.")
+            elif not sec.validar_placa(pl): errors.append("Placa inválida: use ABC1D23 ou ABC-1234.")
+            if not face["path"]: errors.append("O cadastro facial é obrigatório: toque em “Cadastrar rosto” e centralize o rosto.")
             if errors:
                 error.value = "\n".join(errors); page.update(); return
             create_btn.disabled = True; create_btn.text = "Criando conta…"; page.update()
@@ -173,9 +202,9 @@ def main(page: ft.Page):
         body = ft.Column([
             topbar("Criar conta", "Novo funcionário", back=lambda e: go_login()), ft.Container(height=5),
             nome, username, email, senha, confirmar,
-            ft.Text("Seu veículo", size=11, weight=ft.FontWeight.W_800, color=OLIVE_DARK), placa, modelo, cor,
-            ft.Text("Reconhecimento facial", size=11, weight=ft.FontWeight.W_800, color=OLIVE_DARK), capture_button, face_status, error,
-            ft.Text("A biometria é opcional agora e pode ser cadastrada depois em Conta.", size=9, color=MUTED, text_align=ft.TextAlign.CENTER),
+            ft.Text("Seu veículo (obrigatório)", size=11, weight=ft.FontWeight.W_800, color=OLIVE_DARK), placa, modelo, cor,
+            ft.Text("Reconhecimento facial (obrigatório)", size=11, weight=ft.FontWeight.W_800, color=OLIVE_DARK), capture_button, face_status, error,
+            ft.Text("Rosto e placa são obrigatórios para concluir o cadastro.", size=9, color=MUTED, text_align=ft.TextAlign.CENTER),
             create_btn,
         ], spacing=9)
         shell(page, body, 520)
@@ -250,7 +279,7 @@ def main(page: ft.Page):
                 ft.Text("Acesso detectado", size=22, weight=ft.FontWeight.W_800, color=INK),
                 ft.Text(f"{req['portaria']} está sendo acionado.", size=12, color=MUTED),
                 radar_box,
-                card(ft.Row([car_image(req.get("modelo"), req.get("cor"), 96), ft.Column([ft.Text("Seu veículo", size=10, color=MUTED), ft.Text(req["placa"], size=24, weight=ft.FontWeight.W_900, color=INK),
+                card(ft.Row([(car_image(req.get("modelo"), req.get("cor"), 96) if req.get("id_veiculo") else ft.Container(fa(ft.Icons.DIRECTIONS_WALK, 46, OLIVE_DARK), width=96, height=70, alignment=ft.alignment.center)), ft.Column([ft.Text("Seu veículo" if req.get("id_veiculo") else "Seu acesso", size=10, color=MUTED), ft.Text(req["placa"], size=24, weight=ft.FontWeight.W_900, color=INK),
                      ft.Text(f"{req.get('modelo') or ''} {('· ' + req['cor']) if req.get('cor') else ''}".strip(), size=11, color=MUTED)], spacing=0, expand=True)], vertical_alignment=ft.CrossAxisAlignment.CENTER), padding=12),
                 ft.Text(title + "?", weight=ft.FontWeight.W_800, color=INK),
                 ft.Text("Ao confirmar, o portão será liberado. Placa + QR Code + face já foram validados.", size=11, color=MUTED, text_align=ft.TextAlign.CENTER),
@@ -352,7 +381,7 @@ def main(page: ft.Page):
         shell(page, body, 700, emp_nav("vehicles"))
 
     def add_my_vehicle():
-        placa = text_field("Placa", hint="ABC1D23 ou ABC-1234"); modelo = text_field("Modelo"); cor = text_field("Cor"); err = ft.Text("", size=10, color=RED)
+        placa = text_field("Placa", hint="ABC1D23 ou ABC-1234"); modelo = text_field("Modelo"); cor = CorSelector(modelo); err = ft.Text("", size=10, color=RED)
         def save(e):
             p = (placa.value or "").strip().upper().replace("-", "")
             if not sec.validar_placa(p): err.value = "Placa inválida."; page.update(); return
@@ -365,7 +394,7 @@ def main(page: ft.Page):
         page.open(d)
 
     def edit_my_vehicle(v):
-        placa = text_field("Placa", value=v["placa"]); modelo = text_field("Modelo", value=v.get("modelo") or ""); cor = text_field("Cor", value=v.get("cor") or ""); err = ft.Text("", size=10, color=RED)
+        placa = text_field("Placa", value=v["placa"]); modelo = text_field("Modelo", value=v.get("modelo") or ""); cor = CorSelector(modelo, v.get("cor")); err = ft.Text("", size=10, color=RED)
         def save(e):
             p = (placa.value or "").strip().upper().replace("-", "")
             if not sec.validar_placa(p): err.value = "Placa inválida."; page.update(); return

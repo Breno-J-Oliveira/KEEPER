@@ -30,7 +30,7 @@ def main(page: ft.Page):
         state["step"] = n; show()
 
     def reset(e=None):
-        state.update(step=0, placa="", vehicle=None, user=None, token="", score=0.0, sid=None, result="", busy=False)
+        state.update(step=0, modo="VEICULO", placa="", vehicle=None, user=None, token="", score=0.0, sid=None, result="", busy=False)
         show()
 
     async def _probe_system():
@@ -85,9 +85,12 @@ def main(page: ft.Page):
         if state["busy"]: return
         state["busy"] = True; show()
         try:
-            p = await asyncio.to_thread(sec.capture_plate_ocr, int(db.get_config("camera_index", "0")), int(db.get_config("ocr_timeout", "25")))
+            p = await asyncio.to_thread(sec.capture_plate_ocr, int(db.get_config("camera_index", "0")), int(db.get_config("ocr_timeout", "25")),
+                                        db.placas_ativas(), int(db.get_config("ocr_tolerancia", "0")))
             if p: await accept_plate(p)
-            else: notify(page, "OCR não encontrou a placa. Você pode informar manualmente.", False)
+            else:
+                lido = (sec.ultima_leitura or "nada legível")[:46]
+                notify(page, f"Li “{lido}”, mas nenhuma placa cadastrada apareceu. Aproxime a placa ou informe manualmente.", False)
         except Exception as ex: notify(page, f"OCR: {ex}", False)
         finally: state["busy"] = False; show()
 
@@ -99,6 +102,13 @@ def main(page: ft.Page):
             page.close(d); page.run_task(accept_plate, p)
         d = ft.AlertDialog(modal=True, title=ft.Text("Informar placa", color=INK), content=ft.Column([f, err], tight=True), actions=[ft.TextButton("Cancelar", on_click=lambda e2: page.close(d)), primary("Continuar", save)])
         page.open(d)
+
+    def start_pedestre(e=None):
+        """Caminho do pedestre: sem veículo e sem placa. A identificação segue por QR Code + rosto."""
+        state.update(modo="PEDESTRE", placa="PEDESTRE", user=None,
+                     plate_check={"ok": True, "identificada": "PEDESTRE", "cadastrada": "—", "motivo": "Acesso de pedestre: a placa é dispensada."},
+                     vehicle={"id_veiculo": None, "id_usuario": None, "placa": "PEDESTRE", "modelo": "Acesso de pedestre", "cor": "", "ativo": 1, "pedestre": True})
+        set_step(1); notify(page, "Modo pedestre: apresente o QR Code.")
 
     async def accept_plate(p):
         """Valida a placa e avança para o QR somente com veículo+usuário válidos."""
@@ -173,6 +183,18 @@ def main(page: ft.Page):
         uid = sec.validar_token(token); state["token"] = token or ""
         if uid is None:
             notify(page, "QR inválido, adulterado ou expirado.", False); return
+        if state.get("vehicle") and state["vehicle"].get("pedestre"):
+            u = db.usuario_por_id(uid)
+            erro = None
+            if not u or u["status_conta"] != "ATIVO": erro = "Conta inativa ou inexistente."
+            elif state["sentido"] == "ENTRADA" and db.esta_dentro(uid): erro = "Este funcionário já está dentro da empresa."
+            elif state["sentido"] == "SAIDA" and not db.esta_dentro(uid): erro = "Este funcionário não está registrado dentro."
+            if erro:
+                state["plate_check"] = {"ok": False, "identificada": "PEDESTRE", "cadastrada": "—", "motivo": erro}
+                notify(page, erro, False); return
+            state["vehicle"]["id_usuario"] = uid; state["user"] = u
+            state["plate_check"] = {"ok": True, "identificada": "PEDESTRE", "cadastrada": "—", "motivo": f"Pedestre identificado: {u['nome_completo']}."}
+            set_step(2); notify(page, f"QR validado: {u['nome_completo']} (pedestre). Iniciando reconhecimento facial."); return
         if not state["vehicle"] or uid != state["vehicle"]["id_usuario"]:
             notify(page, "QR pertence a outro funcionário. O acesso foi bloqueado.", False); return
         state["user"] = db.usuario_por_id(uid) or state["user"]
@@ -218,12 +240,12 @@ def main(page: ft.Page):
         """Polling do estado da solicitação com término garantido (nunca trava)."""
         try:
             uid = int(state["user"]["id_usuario"]) if state.get("user") else None
-            vid = int(state["vehicle"]["id_veiculo"]) if state.get("vehicle") else None
+            vid = int(state["vehicle"]["id_veiculo"]) if state.get("vehicle") and state["vehicle"].get("id_veiculo") is not None else None
             sentido = state.get("sentido", "ENTRADA")
             portaria = db.get_config("portaria_nome", "PORTARIA 01")
         except Exception:
             return
-        if uid is None or vid is None:
+        if uid is None or (vid is None and state.get("modo") != "PEDESTRE"):
             return
         deadline = time.time() + int(db.get_config("auto_expire_seconds", "45")) + 8
         while time.time() < deadline:
@@ -435,12 +457,13 @@ def main(page: ft.Page):
                     primary('Ler placa pela câmera', lambda e: page.run_task(scan_plate_camera, e), ft.Icons.CAMERA_ALT, 360),
                     secondary('Informar placa manualmente', manual_plate, ft.Icons.KEYBOARD, 360),
                     secondary('Testar placa por foto', lambda e: page.run_task(test_plate_photo, e), ft.Icons.IMAGE_OUTLINED, 360),
+                    secondary('Sou pedestre (sem veículo)', start_pedestre, ft.Icons.DIRECTIONS_WALK, 360),
                     ft.TextButton('Abrir modo demonstração', on_click=demo_entry),
                 ], horizontal_alignment=ft.CrossAxisAlignment.CENTER, spacing=8), padding=24),
                 plate_check_card(),
             ], spacing=8)
         elif step==1:
-            center=ft.Column([step_card(1,'Placa reconhecida',f"{state['placa']} · {v['modelo'] if v else ''}",True,True),step_card(2,'Ler QR Code','Escaneie a credencial que aparece no app do funcionário.',True,False),primary('Abrir leitor QR',lambda e:page.run_task(scan_qr_camera,e),ft.Icons.QR_CODE_SCANNER,360),secondary('Informar QR manualmente',manual_qr,ft.Icons.KEYBOARD,360),card(ft.Row([avatar(u['nome_completo'],40),ft.Column([ft.Text(u['nome_completo'],weight=ft.FontWeight.W_700,color=INK),ft.Text(f"{state['placa']} · {v.get('modelo') if v else ''}",size=10,color=MUTED)],expand=True),pill('VEÍCULO OK',ft.Icons.CHECK_CIRCLE,OLIVE_SOFT,INK)],vertical_alignment=ft.CrossAxisAlignment.CENTER),padding=12)],spacing=8)
+            center=ft.Column([step_card(1,'Placa reconhecida' if state.get('modo')!='PEDESTRE' else 'Acesso de pedestre',f"{state['placa']} · {v['modelo'] if v else ''}",True,True),step_card(2,'Ler QR Code','Escaneie a credencial que aparece no app do funcionário.',True,False),primary('Abrir leitor QR',lambda e:page.run_task(scan_qr_camera,e),ft.Icons.QR_CODE_SCANNER,360),secondary('Informar QR manualmente',manual_qr,ft.Icons.KEYBOARD,360),card(ft.Row([avatar(u['nome_completo'] if u else 'Pedestre',40),ft.Column([ft.Text(u['nome_completo'] if u else 'Pedestre sem veículo',weight=ft.FontWeight.W_700,color=INK),ft.Text(f"{state['placa']} · {v.get('modelo') if v else ''}",size=10,color=MUTED)],expand=True),pill('VEÍCULO OK' if u else 'PEDESTRE',ft.Icons.CHECK_CIRCLE if u else ft.Icons.DIRECTIONS_WALK,OLIVE_SOFT,INK)],vertical_alignment=ft.CrossAxisAlignment.CENTER),padding=12)],spacing=8)
         elif step==2:
             center=ft.Column([step_card(1,'Placa',state['placa'],False,True),step_card(2,'QR Code','Credencial vinculada ao proprietário da placa.',False,True),step_card(3,'Reconhecimento facial','Compare o rosto capturado com o cadastro biométrico.',True,False),primary('Iniciar reconhecimento facial',recognize,ft.Icons.FACE,360),secondary('Voltar para QR',lambda e:set_step(1),ft.Icons.ARROW_BACK,360)],spacing=8)
         elif step==3:

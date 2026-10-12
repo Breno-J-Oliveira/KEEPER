@@ -44,7 +44,7 @@
 
 O **KEEPER** é um sistema de controle de acesso de **pessoas e veículos**, desenvolvido pela equipe do curso **Técnico em Desenvolvimento de Sistemas** da **Escola SENAI “A. Jacob Lafer”**, em Santo André (SP), em 2026, como Situação de Aprendizagem Integradora da unidade curricular de **Desenvolvimento Mobile**.
 
-Em um ambiente controlado, identificar o veículo, conferir a credencial do funcionário, verificar quem realmente está presente e registrar a movimentação costumam ser tarefas separadas. O KEEPER reúne tudo em um único fluxo: **placa → QR Code → rosto → confirmação do funcionário → registro**. Cada etapa só libera a seguinte, e **uma falha nunca é tratada como autorização**.
+Em um ambiente controlado, identificar o veículo, conferir a credencial do funcionário, verificar quem realmente está presente e registrar a movimentação costumam ser tarefas separadas. O KEEPER reúne tudo em um único fluxo: **placa → QR Code → rosto → confirmação do funcionário → registro**. Quem chega a pé segue pelo **caminho do pedestre**, sem a etapa da placa. Cada etapa só libera a seguinte, e **uma falha nunca é tratada como autorização**.
 
 <div align="center">
 
@@ -75,7 +75,9 @@ Em um ambiente controlado, identificar o veículo, conferir a credencial do func
 <br>
 
 - Login por usuário **ou** e-mail, com senha protegida por hash.
-- **Cadastro próprio**, com veículo e referência facial.
+- **Cadastro próprio com placa e rosto obrigatórios:** a conta só é criada com o veículo e a foto facial aprovada (um rosto, de frente, nítido e bem iluminado).
+- **Escolha da cor do carro** por bolinhas (Branco, Prata, Cinza, Preto, Azul, Vermelho, Verde e Amarelo) com **prévia do carro na cor escolhida**, que também aparece nas listas e na tela de confirmação.
+- **No celular**, o rosto é enviado pela câmera ou galeria do aparelho; no computador, usa a webcam.
 - **Credencial digital em QR Code**, assinada e **renovada a cada 30 segundos**.
 - Notificações e solicitações pendentes: o funcionário vê placa, sentido e portaria e **confirma ou recusa**.
 - Cadastro, edição e ativação/inativação dos próprios veículos.
@@ -90,7 +92,8 @@ Em um ambiente controlado, identificar o veículo, conferir a credencial do func
 
 <br>
 
-- **Placa:** leitura por câmera/OCR, com digitação manual como alternativa; validação por REGEX (padrão antigo e Mercosul).
+- **Placa por texto livre:** o OCR lê **tudo o que está escrito** na frente da câmera (a placa, um papel ou a tela do celular) e confere com as placas **cadastradas**. Não depende de um formato de placa; tolera confusões comuns do OCR (O/0, I/1, B/8...). A digitação manual continua como alternativa.
+- **Pedestre:** o botão **“Sou pedestre (sem veículo)”** dispensa a placa; a pessoa segue por QR Code, rosto e confirmação no celular, e o acesso é registrado como `PEDESTRE`.
 - **QR Code:** leitura pela câmera, conferência de assinatura, validade e vínculo com o dono da placa.
 - **Rosto:** vários quadros consecutivos acima do limiar, **prova de vida** (virar a cabeça para o lado sorteado) e margem contra outros usuários.
 - **Pedido:** envia a solicitação ao funcionário e aguarda a resposta (expira em 45 s, configurável).
@@ -186,9 +189,11 @@ O funcionário (porta **8550**) e o administrador (porta **8551**) também funci
 
 ```mermaid
 flowchart TD
-    A([Veículo chega à portaria]) --> B["1 · PLACA<br/>OCR ou digitação manual"]
-    B -->|inválida, bloqueada ou não cadastrada| X1[/Acesso interrompido/]
-    B -->|placa válida e veículo ativo| C["2 · QR CODE<br/>assinatura, validade e dono da placa"]
+    A([Pessoa chega à portaria]) --> V{"Está de veículo?"}
+    V -->|Sim| B["1 · PLACA<br/>OCR de texto livre ou digitação"]
+    V -->|"Não — pedestre"| C
+    B -->|desconhecida, bloqueada ou conta inativa| X1[/Acesso interrompido/]
+    B -->|placa cadastrada e veículo ativo| C["2 · QR CODE<br/>assinatura, validade e dono"]
     C -->|inválido, adulterado ou expirado| X1
     C --> D["3 · ROSTO<br/>vários quadros + prova de vida"]
     D -->|não reconhecido ou ambíguo| X1
@@ -198,6 +203,7 @@ flowchart TD
     F --> G([Histórico, dashboard e auditoria atualizados])
 
     style A fill:#647332,color:#fff,stroke:#647332
+    style V fill:#BFAB67,color:#1F2A14,stroke:#BFAB67
     style F fill:#3F9A73,color:#fff,stroke:#3F9A73
     style G fill:#BFAB67,color:#1F2A14,stroke:#BFAB67
     style X1 fill:#D0605A,color:#fff,stroke:#D0605A
@@ -261,9 +267,9 @@ O `keeper.db` tem **7 tabelas principais**, mais as criadas pelo módulo `extras
 erDiagram
     Usuarios ||--o{ Veiculos : possui
     Usuarios ||--o{ Registros_Acesso : realiza
-    Veiculos ||--o{ Registros_Acesso : usado_em
+    Veiculos |o--o{ Registros_Acesso : usado_em
     Usuarios ||--o{ Solicitacoes_Gate : recebe
-    Veiculos ||--o{ Solicitacoes_Gate : envolve
+    Veiculos |o--o{ Solicitacoes_Gate : envolve
     Usuarios ||--o{ Notificacoes : recebe
     Solicitacoes_Gate ||--o{ Notificacoes : origina
     Usuarios ||--o{ Auditoria : gera
@@ -324,6 +330,8 @@ erDiagram
         string valor
     }
 ```
+
+**Acesso de pedestre:** em `Registros_Acesso` e `Solicitacoes_Gate` o `id_veiculo` é **opcional** (nulo quando a pessoa entra a pé; a placa registrada é `PEDESTRE`). Bancos criados antes desta versão são migrados automaticamente na primeira execução, sem perder dados.
 
 **Restrições:** `UNIQUE` em `username`, `email` e `placa`; `CHECK` em `tipo_acesso`, `status_presenca`, `sentido` e `status`; `ON DELETE CASCADE` em `Veiculos` e `Notificacoes`. Um veículo com histórico de acessos só pode ser **inativado**, nunca excluído.
 
@@ -393,9 +401,17 @@ O design system fica centralizado em `ui.py`: trocar de tema não exige reimplem
 | **Cloudflare Tunnel** | Publicação temporária dos serviços web locais para demonstração remota. |
 | **Git e GitHub** | Versionamento e colaboração. |
 
-### Leitura da placa por OCR
+### Leitura da placa por OCR (texto livre)
 
-A foto da placa é convertida para tons de cinza e ampliada três vezes; o sistema gera variantes (suavização, limiar de Otsu, limiar adaptativo e fechamento morfológico) e passa cada uma pelo Tesseract com lista de caracteres permitidos (A–Z e 0–9). O texto é normalizado, validado pela REGEX de placa, e prevalece o candidato mais repetido. Se nenhuma leitura for válida, a placa pode ser digitada.
+Em vez de procurar “algo com formato de placa”, o KEEPER **lê todo o texto visível** (câmera alternando entre a área central e o quadro inteiro, em tons de cinza e com limiarização) e **procura nele as placas que estão cadastradas** no sistema. Assim funciona com a placa do carro, com um papel ou com a tela do celular escrita `ABC1D23`.
+
+| Nível de conferência | O que aceita |
+|---|---|
+| **Exata** | A placa cadastrada aparece idêntica no texto lido (mesmo com espaços ou outras palavras ao redor). |
+| **Equivalente** | Letras que o OCR confunde (`O`/`0`, `I`/`1`, `B`/`8`, `S`/`5`, `Z`/`2`, `G`/`6`). |
+| **Tolerante** *(desligado)* | Um caractere diferente. Habilite com a configuração `ocr_tolerancia = 1`; por padrão fica desligado para que uma placa parecida não seja aceita. |
+
+Se duas placas cadastradas aparecerem no mesmo texto, ou duas forem igualmente prováveis, **nada é aceito** (resultado ambíguo). Quando nenhuma placa casa, a máquina mostra o que foi lido e permite digitar.
 
 ---
 
@@ -533,7 +549,7 @@ flowchart LR
 ```
 
 > [!NOTE]
-> O sistema **não foi migrado para uma hospedagem independente**: processos e banco ficam no computador principal, que precisa permanecer ligado, conectado e com os serviços em execução. Os links temporários mudam quando os túneis são reiniciados. Em celulares, o cadastro do rosto deve ser feito no computador servidor, pois a câmera usada é a dele.
+> O sistema **não foi migrado para uma hospedagem independente**: processos e banco ficam no computador principal, que precisa permanecer ligado, conectado e com os serviços em execução. Os links temporários mudam quando os túneis são reiniciados. No celular, o cadastro do rosto é feito **enviando uma foto** (câmera ou galeria do aparelho), que passa pelas mesmas regras de qualidade; já o reconhecimento na portaria usa a câmera da máquina.
 
 ---
 
@@ -560,6 +576,17 @@ Os testes são de três tipos: **automatizados de lógica** (`smoke_test.py`, qu
 
 </div>
 
+**Cenários adicionados nesta versão** (CT13 a CT16 da documentação):
+
+| ID | Cenário | Verificação | Status |
+|:---:|---|---|:---:|
+| **CT13** | Pedestre | Pedido sem veículo → confirmação → entrada → saída; histórico registra `PEDESTRE` (`smoke_test.py`, item 17). | ✅ Aprovado |
+| **CT14** | OCR de texto livre | Placa no meio de outras palavras e confusão `B`/`8` reconhecidas; 1 caractere errado, placa desconhecida e texto ambíguo **recusados** (item 18). | ✅ Aprovado |
+| **CT15** | Cadastro com placa e rosto obrigatórios | Sem placa ou sem rosto a conta não é criada; com ambos, é criada com a cor escolhida. | ⏳ Conferir na tela |
+| **CT16** | Migração de banco antigo | Tabelas reconstruídas com `id_veiculo` opcional, sem perda de registros e com chaves íntegras (item 19). | ✅ Aprovado |
+
+Os fluxos com câmera real (leitura da placa por texto livre e giro de cabeça no rosto) devem ser repetidos no computador da portaria.
+
 Para repetir os testes de lógica, execute `scripts\CHECK_KEEPER.cmd` (ou `python smoke_test.py`, na raiz do projeto); o resultado esperado termina em **“Tudo certo”**.
 
 ---
@@ -570,6 +597,7 @@ Para repetir os testes de lógica, execute `scripts\CHECK_KEEPER.cmd` (ou `pytho
 - Os Quick Tunnels são temporários e não substituem uma hospedagem permanente.
 - OCR e reconhecimento facial variam conforme câmera, iluminação e qualidade da imagem, e **não são garantia de identificação**.
 - O Tesseract é um componente externo e precisa estar instalado para a leitura automática de placas.
+- No cadastro, o rosto enviado pelo celular é uma foto estática (a **prova de vida** acontece na portaria, não no cadastro).
 - O cadastro de **visitantes** (código e validade) existe no painel, mas a validação desses códigos **ainda não está integrada** ao fluxo da portaria.
 - A versão **não aciona** portão ou cancela fisicamente.
 - A chave usada para assinar o QR Code está **fixa no código** e deve ser externalizada antes de qualquer uso real.

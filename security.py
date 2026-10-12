@@ -239,7 +239,7 @@ def escolher_imagem_placa() -> str:
         root.destroy()
 
 
-def ocr_placa_foto(image_path: str | Path) -> tuple[str, list[str], str]:
+def ocr_placa_foto(image_path: str | Path, placas=None) -> tuple[str, list[str], str]:
     """Executa OCR em uma foto estática e retorna (melhor_placa, candidatos, texto_bruto)."""
     cv2 = _cv2()
     pytesseract = configurar_tesseract()
@@ -278,10 +278,19 @@ def ocr_placa_foto(image_path: str | Path) -> tuple[str, list[str], str]:
             except Exception:
                 raw = ""
             raw_texts.append(raw.strip())
+            if placas:   # texto livre: lê tudo o que está escrito, não só uma linha no formato de placa
+                try:
+                    raw_texts.append(pytesseract.image_to_string(variant, config="--psm 6").strip())
+                except Exception:
+                    pass
             norm = normalizar_placa(raw)
             if validar_placa(norm):
                 candidates.append(norm)
 
+    if placas:
+        achada = achar_placa_cadastrada(raw_texts, placas)
+        if achada:
+            return achada, [achada], " | ".join(x for x in raw_texts if x)
     # Maioria simples: o texto que mais se repete nas tentativas tende a ser o melhor.
     if candidates:
         best = max(set(candidates), key=candidates.count)
@@ -289,57 +298,101 @@ def ocr_placa_foto(image_path: str | Path) -> tuple[str, list[str], str]:
     return "", [], " | ".join(x for x in raw_texts if x)
 
 
-def capture_plate_ocr(camera_index: int = 0, timeout: int = 25) -> str:
-    """OCR real de placa. Mostra câmera e tenta ler uma placa válida usando Tesseract.
-    Pressione ESC para cancelar. Se o OCR não estiver disponível, retorna vazio.
-    """
+ultima_leitura = ""   # último texto que o OCR enxergou (para explicar ao operador quando nada casa)
+
+_CANON = str.maketrans({"O": "0", "Q": "0", "D": "0", "I": "1", "L": "1", "B": "8", "S": "5", "Z": "2", "G": "6"})
+
+
+def _alnum(texto) -> str:
+    return re.sub(r"[^A-Z0-9]", "", (texto or "").upper())
+
+
+def achar_placa_cadastrada(textos, placas, tolerancia: int = 0):
+    """Lê TUDO o que o OCR enxergou (não procura um 'formato de placa') e verifica se alguma das
+    placas CADASTRADAS aparece no texto. Tolera as confusões típicas do OCR (O/0, I/1, B/8, S/5...).
+    Níveis: exata -> equivalente (letras parecidas) -> tolerante (só se `tolerancia` >= 1; aceita 1 caractere diferente).
+    Se mais de uma placa casar no mesmo nível, o resultado é ambíguo e nada é aceito."""
+    if isinstance(textos, str):
+        textos = [textos]
+    blobs = [b for b in (_alnum(t) for t in textos if t) if b]
+    cadastradas = {normalizar_placa(p) for p in (placas or []) if p}
+    if not blobs or not cadastradas:
+        return None
+    blobs = blobs + ["".join(blobs)]
+    for nivel in ("exata", "equivalente", "tolerante")[: 2 + (1 if tolerancia >= 1 else 0)]:
+        achadas = set()
+        for placa in cadastradas:
+            cp, n = placa.translate(_CANON), len(placa)
+            for blob in blobs:
+                if nivel == "exata":
+                    if placa in blob:
+                        achadas.add(placa); break
+                    continue
+                cb = blob.translate(_CANON)
+                if any(sum(x != y for x, y in zip(cb[i:i + n], cp)) <= (0 if nivel == "equivalente" else 1) for i in range(len(cb) - n + 1)):
+                    achadas.add(placa); break
+        if len(achadas) == 1:
+            return next(iter(achadas))
+        if len(achadas) > 1:
+            return None   # ambíguo: não arrisca autorizar o veículo errado
+    return None
+
+
+def capture_plate_ocr(camera_index: int = 0, timeout: int = 25, placas=None, tolerancia: int = 0) -> str:
+    """OCR pela câmera. Com `placas`, lê todo o texto visível e confere com as placas cadastradas
+    (a pessoa pode mostrar a placa, um papel ou a tela do celular escrito 'ABC1D23').
+    Sem `placas`, mantém o comportamento antigo (aceita qualquer placa em formato válido).
+    ESC cancela. Retorna a placa encontrada ou '' (e guarda o que foi lido em `ultima_leitura`)."""
+    global ultima_leitura
+    ultima_leitura = ""
     cv2 = _cv2()
     try:
         pytesseract = configurar_tesseract()
     except Exception:
         return ""
     cap = _open_camera(camera_index)
-    start = time.time()
-    last_text = ""
+    start, textos, passada = time.time(), [], 0
     try:
         while time.time() - start < timeout:
             ok, frame = cap.read()
             if not ok:
                 continue
-            frame = cv2.flip(frame, 1)
-            h, w = frame.shape[:2]
-            # Region of interest centered for a plate.
-            x1, x2 = int(w * 0.22), int(w * 0.78)
-            y1, y2 = int(h * 0.38), int(h * 0.62)
-            roi = frame[y1:y2, x1:x2]
-            gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
-            gray = cv2.resize(gray, None, fx=2.5, fy=2.5, interpolation=cv2.INTER_CUBIC)
-            gray = cv2.bilateralFilter(gray, 9, 75, 75)
-            _, th = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-            config = "--psm 7 -c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-            try:
-                raw = pytesseract.image_to_string(th, config=config)
-            except Exception:
-                raw = ""
-            compact = normalizar_placa(raw)
-            if validar_placa(compact):
-                last_text = compact
-                cv2.putText(frame, f"PLACA: {compact}", (x1, max(25, y1-12)), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (70, 220, 70), 2, cv2.LINE_AA)
-                cv2.imshow("KEEPER - OCR de placa", frame)
-                cv2.waitKey(500)
-                return compact
+            passada += 1
+            h, w = frame.shape[:2]            # sem espelhar: texto espelhado não é lido pelo OCR
+            x1, x2, y1, y2 = int(w * 0.08), int(w * 0.92), int(h * 0.28), int(h * 0.72)
+            # alterna: área central (mais limpa) e quadro inteiro (não depende de enquadramento perfeito)
+            gray = cv2.cvtColor(frame if passada % 2 == 0 else frame[y1:y2, x1:x2], cv2.COLOR_BGR2GRAY)
+            gray = cv2.bilateralFilter(cv2.resize(gray, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC), 9, 75, 75)
+            th = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1]
+            for variante in (gray, th):
+                try:
+                    raw = pytesseract.image_to_string(variante, config="--psm 6")
+                except Exception:
+                    raw = ""
+                if raw.strip():
+                    textos.append(raw)
+            textos = textos[-16:]
+            achada = achar_placa_cadastrada(textos, placas, tolerancia) if placas else None
+            if not placas:
+                achada = next((c for c in (normalizar_placa(t) for t in textos[-2:]) if validar_placa(c)), None)
+            lido = " ".join(_alnum(t) for t in textos[-2:] if t.strip())[:42]
+            if achada:
+                cv2.rectangle(frame, (x1, y1), (x2, y2), (70, 220, 70), 3)
+                cv2.putText(frame, f"PLACA: {achada}", (x1, max(30, y1 - 14)), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (70, 220, 70), 2, cv2.LINE_AA)
+                cv2.imshow("KEEPER - leitura de placa", frame)
+                cv2.waitKey(700)
+                return achada
             cv2.rectangle(frame, (x1, y1), (x2, y2), (220, 220, 220), 2)
-            cv2.putText(frame, "Centralize a placa no retangulo", (20, 38), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (240, 240, 240), 2, cv2.LINE_AA)
-            if last_text:
-                cv2.putText(frame, f"Leitura parcial: {last_text}", (20, 74), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (220, 220, 220), 2, cv2.LINE_AA)
-            cv2.imshow("KEEPER - OCR de placa", frame)
+            cv2.putText(frame, "Mostre a placa (ou o texto) dentro do retangulo", (20, 38), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (240, 240, 240), 2, cv2.LINE_AA)
+            cv2.putText(frame, f"Lendo: {lido}", (20, h - 22), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (220, 220, 220), 2, cv2.LINE_AA)
+            cv2.imshow("KEEPER - leitura de placa", frame)
             if (cv2.waitKey(1) & 0xFF) == 27:
-                return ""
+                break
     finally:
         cap.release()
         cv2.destroyAllWindows()
+        ultima_leitura = " | ".join(_alnum(t)[:24] for t in textos[-4:] if t.strip())
     return ""
-
 
 def capture_qr(camera_index: int = 0, timeout: int = 25) -> str:
     cv2 = _cv2()
